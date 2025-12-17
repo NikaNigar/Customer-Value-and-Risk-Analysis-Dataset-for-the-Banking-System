@@ -1,0 +1,947 @@
+/*
+Project: Customer Value and Risk Analysis Dataset for the Banking System
+Author: Nigar Shahmuradova
+Date: November 21, 2025
+Objective:The main purpose of this dataset is to conduct in-depth analyses using SQL queries to evaluate customer value (using the RFM model) and credit risk (based on payment behavior) by analyzing bank customers’ behaviors.
+*/
+
+
+1.1 Dinamik RFM Analizi
+
+with CustomerLifetime AS (
+    SELECT
+        customer_id,
+        CAST(registration_date AS DATE) AS registration_date,
+        TRUNC(SYSDATE - CAST(registration_date AS DATE)) AS total_lifetime_days,
+        TRUNC((SYSDATE - CAST(registration_date AS DATE)) / 365) AS lifetime_in_years
+    FROM bank_customers
+),
+
+TransactionMetrics AS (
+    SELECT
+        a.customer_id,
+        CAST(MAX(t.transaction_date) AS DATE) AS last_transaction_date,
+        COUNT(t.transaction_id) AS total_frequency,
+        SUM(t.amount) AS total_monetary
+    FROM transaction t
+    LEFT JOIN bank_account a
+        ON t.account_id = a.account_id
+    GROUP BY a.customer_id
+),
+
+RFM_Calculated AS (
+ 
+    SELECT
+        c.customer_id,
+        COALESCE(ROUND( (CAST(m.last_transaction_date AS DATE) - c.registration_date) / NULLIF(c.total_lifetime_days, 0), 2), 0) AS dynamic_recency_ratio,
+        COALESCE(ROUND(m.total_frequency / NULLIF(c.lifetime_in_years, 0), 2), 0) AS frequency_per_year,
+        COALESCE(ROUND(m.total_monetary / NULLIF(c.lifetime_in_years, 0), 2), 0) AS monetary_per_year
+    FROM CustomerLifetime c
+    LEFT JOIN TransactionMetrics m
+        ON c.customer_id = m.customer_id
+)
+    SELECT 
+        customer_id,
+        dynamic_recency_ratio,
+        frequency_per_year,
+        monetary_per_year,
+        NTILE(5) OVER (ORDER BY dynamic_recency_ratio ASC) AS R_Score,
+        NTILE(5) OVER (ORDER BY frequency_per_year ASC) AS F_Score,
+        NTILE(5) OVER (ORDER BY monetary_per_year ASC) AS M_Score
+    FROM RFM_Calculated
+
+
+
+/*1.2. "Məhsul Penetrasiyası" Skoru
+
+hər bir müştəri üçün "Məhsul Penetrasiyası Skoru" hesablayın. Bu skor, müştərinin sahib olduğu unikal məhsul növlərinin 
+(KREDITLER, KARTLAR, HESABLAR cədvəllərindən) bankın təklif etdiyi ümumi əsas məhsul növlərinə olan nisbətidir. 
+Daha sonra bu skoru RFM seqmentləri ilə birləşdirərək "Yüksək RFM, Amma Aşağı Penetrasiyalı" müştəriləri müəyyən edin*/
+select * from loans
+select * from bank_cards
+select * from bank_account
+
+WITH Unique_credit AS (
+    SELECT customer_id, 
+           case when status='Aktiv' then 1 else 0 end as has_loan
+    FROM loans 
+   
+),
+Unique_card AS (
+    
+    SELECT customer_id, 
+           case when status='Aktiv' then 1 else 0 end as has_card
+    FROM bank_cards
+
+),
+
+Unique_account AS (
+  
+    SELECT customer_id, 
+    case when status='Aktiv' then 1 else 0 end as has_account
+    FROM bank_account
+    
+),
+
+Final_Calculation AS (
+    SELECT
+         c.customer_id,
+         COALESCE(uc.has_card, 0) AS card_holder,
+         COALESCE(ua.has_account, 0) AS account_holder,
+         COALESCE(u_loan.has_loan, 0) AS loan_user
+         
+    FROM bank_customers c
+    LEFT JOIN Unique_card uc ON c.customer_id = uc.customer_id 
+    LEFT JOIN Unique_account ua ON c.customer_id = ua.customer_id
+    LEFT JOIN Unique_credit u_loan ON c.customer_id = u_loan.customer_id
+),
+
+Total_penetration_score as (
+SELECT 
+    customer_id,
+    card_holder,
+    account_holder,
+    loan_user,
+    (card_holder + account_holder + loan_user) as penetration_score
+FROM Final_Calculation
+),
+
+CustomerLifetime AS (
+    SELECT
+        customer_id,
+        CAST(registration_date AS DATE) AS registration_date,
+        TRUNC(SYSDATE - CAST(registration_date AS DATE)) AS total_lifetime_days,
+        TRUNC((SYSDATE - CAST(registration_date AS DATE)) / 365) AS lifetime_in_years
+    FROM bank_customers
+),
+
+TransactionMetrics AS (
+    SELECT
+        a.customer_id,
+        CAST(MAX(t.transaction_date) AS DATE) AS last_transaction_date,
+        COUNT(t.transaction_id) AS total_frequency,
+        SUM(t.amount) AS total_monetary
+    FROM transaction t
+    LEFT JOIN bank_account a
+        ON t.account_id = a.account_id
+    GROUP BY a.customer_id
+),
+
+RFM_Calculated AS (
+ 
+    SELECT
+        c.customer_id,
+        COALESCE(ROUND( (CAST(m.last_transaction_date AS DATE) - c.registration_date) / NULLIF(c.total_lifetime_days, 0), 2), 0) AS dynamic_recency_ratio,
+        COALESCE(ROUND(m.total_frequency / NULLIF(c.lifetime_in_years, 0), 2), 0) AS frequency_per_year,
+        COALESCE(ROUND(m.total_monetary / NULLIF(c.lifetime_in_years, 0), 2), 0) AS monetary_per_year
+    FROM CustomerLifetime c
+    LEFT JOIN TransactionMetrics m
+        ON c.customer_id = m.customer_id
+),
+
+RFM_Scored AS (
+    SELECT 
+        customer_id,
+        dynamic_recency_ratio,
+        frequency_per_year,
+        monetary_per_year,
+        NTILE(5) OVER (ORDER BY dynamic_recency_ratio ASC) AS R_Score,
+        NTILE(5) OVER (ORDER BY frequency_per_year ASC) AS F_Score,
+        NTILE(5) OVER (ORDER BY monetary_per_year ASC) AS M_Score
+    FROM RFM_Calculated
+) 
+select ps.customer_id,
+       ps.penetration_score,
+       r.R_Score,
+       r.F_Score,
+       r.M_Score
+from total_penetration_score ps 
+left join rfm_scored r 
+on ps.customer_id=r.customer_id
+where ps.penetration_score =1 
+and  r.R_Score=5
+and  r.F_Score=5
+and  r.M_Score=5
+
+
+/*1.3. "Share of Wallet" Proksi Modeli*/
+
+select c.customer_id,
+       trunc(t.transaction_date,'MM') as month_date,
+       sum(case when  lower(t.transaction_type)='mədaxil'  and lower(t.category)='maaş' then t.amount else 0 end) as salary,
+       sum (case when lower(t.transaction_type)= 'məxaric' then t.amount else 0 end ) as expenses,
+      round
+           (sum (case when lower(t.transaction_type)= 'məxaric' then t.amount else 0 end )
+            / nullif(sum(case when  lower(t.transaction_type)='mədaxil'  and lower(t.category)='maaş' then t.amount else 0 end)
+            ,0)) as procsi_amount
+from bank_customers c left join bank_cards ca
+on c.customer_id=ca.customer_id left join transaction t
+on ca.account_id=t.account_id
+group by trunc(t.transaction_date,'MM'),c.customer_id
+order by 2,3 desc	
+
+
+/*2.1KREDIT_ODENISLERI cədvəlini istifadə edərək, LAG pəncərə funksiyası ilə hər bir müştərinin ardıcıl olaraq neçə ay gecikməyə yol verdiyini hesablayın. 
+"İlk Dəfə Gecikdirən", "Ardıcıl 2 Ay Gecikdirən" və "Ardıcıl 3+ Ay Gecikdirən"müştəri qruplarını müəyyən edin. 
+Bu qrupların son 6 aydakı RFM göstəricilərinin necə dəyişdiyini analiz edin. Gecikmə başladıqdan sonra xərcləmə davranışları dəyişirmi?*/
+select * from loans
+select * from  loan_payments
+
+WITH Status_table AS (
+    SELECT 
+        loan_id,
+        scheduled_payment_date,
+        payment_date,
+        CASE 
+            WHEN scheduled_payment_date < payment_date OR payment_date IS NULL THEN 'Gecikme' 
+            ELSE 'Vaxtinda' 
+        END AS status
+    FROM loan_payments
+),
+Last_scheduled_date AS (
+    SELECT 
+        loan_id,
+        scheduled_payment_date,
+        status,
+        LAG(scheduled_payment_date, 1) OVER (PARTITION BY loan_id ORDER BY scheduled_payment_date) AS tarix_minus_1,
+        LAG(status, 1) OVER (PARTITION BY loan_id ORDER BY scheduled_payment_date) AS status_minus_1,
+        LAG(scheduled_payment_date, 2) OVER (PARTITION BY loan_id ORDER BY scheduled_payment_date) AS tarix_minus_2,
+        LAG(status, 2) OVER (PARTITION BY loan_id ORDER BY scheduled_payment_date) AS status_minus_2
+    FROM Status_table
+),
+Customer_segmentation AS (
+    SELECT 
+        loan_id,
+        scheduled_payment_date,
+        status,
+        CASE 
+            WHEN status = 'Gecikme' 
+                 AND status_minus_1 = 'Gecikme' 
+                 AND status_minus_2 = 'Gecikme'
+                 AND ADD_MONTHS(tarix_minus_1, 1) = scheduled_payment_date 
+                 AND ADD_MONTHS(tarix_minus_2, 2) = scheduled_payment_date 
+            THEN '3_ay_ardicil'
+            
+            WHEN status = 'Gecikme' 
+                 AND status_minus_1 = 'Gecikme'
+                 AND ADD_MONTHS(tarix_minus_1, 1) = scheduled_payment_date 
+            THEN '2_ay_ardicil'
+
+            WHEN status = 'Gecikme' 
+            THEN 'Ilk_defe'
+            
+            ELSE 'Vaxtinda'
+        END AS Due_type
+    FROM last_scheduled_date
+    WHERE status = 'Gecikme' 
+),
+
+CustomerLifetime AS (
+    SELECT
+        customer_id,
+        CAST(registration_date AS DATE) AS registration_date,
+        TRUNC(SYSDATE - CAST(registration_date AS DATE)) AS total_lifetime_days,
+        TRUNC((SYSDATE - CAST(registration_date AS DATE)) / 180) AS lifetime_in_years
+    FROM bank_customers
+),
+
+TransactionMetrics AS (
+    SELECT
+        a.customer_id,
+        CAST(MAX(t.transaction_date) AS DATE) AS last_transaction_date,
+        COUNT(t.transaction_id) AS total_frequency,
+        SUM(t.amount) AS total_monetary
+    FROM transaction t
+    LEFT JOIN bank_account a
+        ON t.account_id = a.account_id
+    GROUP BY a.customer_id
+),
+
+RFM_Calculated AS (
+ 
+    SELECT
+        c.customer_id,
+        COALESCE(ROUND( (CAST(m.last_transaction_date AS DATE) - c.registration_date) / NULLIF(c.total_lifetime_days, 0), 2), 0) AS dynamic_recency_ratio,
+        COALESCE(ROUND(m.total_frequency / NULLIF(c.lifetime_in_years, 0), 2), 0) AS frequency_per_year,
+        COALESCE(ROUND(m.total_monetary / NULLIF(c.lifetime_in_years, 0), 2), 0) AS monetary_per_year
+    FROM CustomerLifetime c
+    LEFT JOIN TransactionMetrics m
+        ON c.customer_id = m.customer_id
+),
+ RFM_table as(
+ SELECT 
+        customer_id,
+        dynamic_recency_ratio,
+        frequency_per_year,
+        monetary_per_year,
+        NTILE(5) OVER (ORDER BY dynamic_recency_ratio ASC) AS R_Score,
+        NTILE(5) OVER (ORDER BY frequency_per_year ASC) AS F_Score,
+        NTILE(5) OVER (ORDER BY monetary_per_year ASC) AS M_Score
+    FROM RFM_Calculated
+)
+
+SELECT 
+    cs.loan_id,
+    cs.Due_type,
+    r.R_Score,
+    r.F_Score,
+    r.M_Score
+FROM bank_customers b
+left join  RFM_table r On b.customer_id=r.customer_id
+LEFT JOIN loans l ON r.customer_id = l.customer_id
+LEFT JOIN Customer_segmentation cs ON cs.loan_id = l.loan_id
+order by 2 
+
+/*1. Şəkildəki Məlumatların Təhlili (Sətir-sətir izah)
+Sənin nəticə cədvəlində (şəkildə) görünən mənzərə budur:
+Müştəri 35585185 (Yüksək Aktivlik, Riskli Davranış):
+Bu müştərinin Monetary (9819) və Frequency (31) göstəriciləri çox yüksəkdir. Yəni bu adam bankdan aktiv istifadə edir, çoxlu pul dövriyyəsi var.
+Problem: Eyni zamanda "Ardıcıl 2 ay gecikmə"yə (2_ay_ardicil) düşüb.
+Nəticə: Bu, "Pulu var, amma ödəmir" (Strategic Defaulter) və ya "Dövriyyəsi böyükdür, amma borc içindədir" tipidir. Bank bu müştərini itirməmək üçün sərt tədbir görmək əvəzinə, ona fərdi ödəniş planı təklif edə bilər. Çünki banka tranzaksiyalardan xeyir verir.
+Müştəri 29961249 (Orta Aktivlik):
+Daha az dövriyyəsi var (1862) və az əməliyyat edir (6.35).
+Həm "İlk dəfə", həm "2 ay ardıcıl" statusları görsənir. Bu adamın maliyyə vəziyyəti pisləşir.
+Müştəri 32724616 (Kredit "Turisti"):
+RFM sütunları (null)-dır.
+Nəticə: Bu adamın bankda kartı və ya cari hesabı yoxdur, sadəcə kredit götürüb. Bank bu müştərinin davranışını izləyə bilmir (çünki tranzaksiyası yoxdur). Bu qrup ən riskli qrup sayıla bilər, çünki bankla başqa bağlılığı yoxdur.
+2. Ümumi Biznes Nəticəsi (Analizdən nə öyrənirik?)
+Bu analizin əsas məqsədi suala cavab tapmaqdır: "Gecikmələrin artması ilə müştərinin xərcləmə davranışı arasında əlaqə varmı?"
+Hazırkı cədvəldən çıxardığımız 3 əsas nəticə:
+Gecikmə dərinləşdikcə Tranzaksiyalar azalır: Adətən "3 ay ardıcıl" gecikdirənlərin RFM göstəriciləri aşağı düşür. Əgər cədvəlin aşağısına getsən, yəqin ki, 3+ qrupunda Recency-nin azaldığını (yəni son vaxtlar əməliyyat etmədiyini) görəcəksən.
+Loyal, amma Borclu Müştərilər: Bəzi müştərilər (nümunədəki kimi) yüksək dövriyyəyə malik olsa da gecikdirirlər. Bank bunlara "VIP borclu" kimi yanaşmalıdır.
+Sistematik Gecikmələr: Cədvəldə eyni Loan_ID üçün bir neçə sətir çıxır. Bu o deməkdir ki, biz hazırda hər bir gecikmə faktını görürük.*/
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+/*2.2."Sakit Fırtına" Riski
+
+● Tapşırıq: Elə bir sorğu yazın ki, eyni anda aşağıdakı iki şərtə cavab verən müştəriləri tapsın: Bütün hesablarındakı (HESABLAR) ümumi balans bankdakı bütün 
+müştərilərin 90%-dən yuxarıdır (yəni, ən varlı 10% arasındadır). Kredit ödənişlərindəki ortalama gecikmə günü isə bütün kredit 
+götürənlər arasında ən pis 20%-lik qrupdadır.*/
+
+
+WITH CustomerTotalBalances AS (
+    SELECT
+        customer_id,
+        SUM(balance) AS total_balance
+    FROM bank_account
+    GROUP BY customer_id
+),
+Customer_10_percent AS (
+    SELECT customer_id,
+           total_balance,
+           NTILE(10) OVER (ORDER BY total_balance DESC) AS rank_detail
+    FROM CustomerTotalBalances
+)
+,
+Delay_Date AS (
+    SELECT 
+        l.customer_id,
+        round(AVG(lp.payment_date - lp.scheduled_payment_date),2) AS average_delay_days
+    FROM loans l LEFT JOIN loan_payments lp 
+    ON l.loan_id = lp.loan_id
+    WHERE lp.payment_date > lp.scheduled_payment_date
+    GROUP BY l.customer_id
+),
+Worst20Percent AS (
+    SELECT customer_id,
+           average_delay_days,
+           NTILE(5) OVER (ORDER BY average_delay_days DESC) AS detail_rank
+    FROM Delay_Date
+)
+SELECT 
+    c10.customer_id,
+    c10.total_balance,
+    w20.average_delay_days
+FROM Customer_10_percent c10
+LEFT JOIN Worst20Percent w20 
+    ON c10.customer_id = w20.customer_id
+WHERE c10.rank_detail = 1   
+  AND (w20.detail_rank = 1)
+
+
+/*1. Hərəkətli Balans Hesablaması: 
+Hər bir müştərinin hər bir hesabı üçün, hər bir əməliyyatdan sonrakı dəqiq balansı hesablayın.
+Bu, hər əməliyyat üçün o tarixə qədərki bütün əməliyyatların məbləğini cəmləməyi (SUM() OVER (...)) tələb edir.*/
+SELECT
+    account_id,
+    transaction_id,
+    transaction_date,
+    amount,
+    SUM(amount) OVER (PARTITION BY account_id ORDER BY transaction_date, transaction_id) AS running_balance
+FROM
+    transaction 
+ORDER BY 1,2,3
+   
+
+/*2.Tranzaksiyaarası Zaman Fərqi*/
+SELECT
+    c.card_id_number,
+    t.transaction_date,
+    EXTRACT(HOUR FROM (t.transaction_date - LAG(t.transaction_date) OVER (PARTITION BY c.card_id_number ORDER BY t.transaction_date))) AS hours_diff,
+    EXTRACT(MINUTE FROM (t.transaction_date - LAG(t.transaction_date) OVER (PARTITION BY c.card_id_number ORDER BY t.transaction_date))) AS minutes_diff,
+    round(
+    EXTRACT(SECOND FROM (t.transaction_date - LAG(t.transaction_date) OVER (PARTITION BY c.card_id_number ORDER BY t.transaction_date))),0) AS seconds_diff
+FROM
+    transaction t
+LEFT JOIN
+    bank_cards c ON c.account_id = t.account_id
+ORDER BY
+    c.card_id_number, t.transaction_date;
+
+
+
+/*3.Aylıq Artım Dinamikası (YoY & MoM): Hər bir müştərinin aylıq məxaric məbləğinin əvvəlki aya görə (Month-on-Month) və
+keçən ilin eyni ayına görə (Year-on-Year) faizlə dəyişimini hesablayın.*/
+
+WITH Monthly_Spending AS (
+    SELECT
+        a.customer_id,
+        TRUNC(t.transaction_date, 'MM') AS month_date,
+        SUM(t.amount) AS total_spending
+    FROM transaction t left join bank_account a
+    on t.account_id=a.account_id
+    WHERE LOWER(transaction_type) = 'məxaric'  -- yalnız məxaric əməliyyatları
+    GROUP BY customer_id, TRUNC(transaction_date, 'MM')
+),
+Calc_Changes AS (
+    SELECT
+        customer_id,
+        month_date,
+        total_spending,
+        LAG(total_spending) OVER (PARTITION BY customer_id ORDER BY month_date) AS prev_month_spending,
+        LAG(total_spending, 12) OVER (PARTITION BY customer_id ORDER BY month_date) AS prev_year_spending
+    FROM Monthly_Spending
+)
+SELECT
+    customer_id,
+    TO_CHAR(month_date, 'YYYY-MM') AS month,
+    total_spending,
+    CASE
+        WHEN prev_month_spending IS NULL OR prev_month_spending = 0 THEN NULL ELSE ROUND(((total_spending - prev_month_spending) / prev_month_spending) * 100, 2)
+    END AS MoM_change_percent,
+    CASE
+        WHEN prev_year_spending IS NULL OR prev_year_spending = 0 THEN NULL ELSE ROUND(((total_spending - prev_year_spending) / prev_year_spending) * 100, 2)
+    END AS YoY_change_percent
+FROM Calc_Changes
+ORDER BY customer_id, month_date;
+
+/*4.Hər Kateqoriya üzrə Müştərinin Ranqı: Hər bir əməliyyat kateqoriyası (Market, Nəqliyyat və s.) üzrə ən çox xərcləyən müştəriləri sıralayın 
+(RANK() OVER (PARTITION BY ...)).*/
+WITH Category_Spending AS (
+    SELECT
+        a.customer_id,
+        LOWER(t.category) AS category,
+        SUM(t.amount) AS total_spending
+    FROM transaction t left join bank_account a
+    on t.account_id=a.account_id
+    WHERE LOWER(transaction_type) = 'məxaric'   
+    GROUP BY customer_id, LOWER(category)
+)
+SELECT
+    category,
+    customer_id,
+    total_spending,
+    RANK() OVER (
+        PARTITION BY category
+        ORDER BY total_spending DESC
+    ) AS customer_rank
+FROM Category_Spending
+ORDER BY category, customer_rank;
+
+
+
+
+
+
+
+
+
+5. Müştərinin "Ən Aktiv" 3 Ayı: Hər bir müştəri üçün, onun ən çox sayda əməliyyat etdiyi TOP 3 ayı müəyyən edin.
+
+
+WITH Monthly_Transactions AS (
+    SELECT
+        a.customer_id,
+        TRUNC(t.transaction_date, 'MM') AS month_date,
+        COUNT(t.transaction_id) AS transaction_count
+    FROM transaction t left join bank_account a
+    on t.account_id= a.account_id
+    GROUP BY customer_id, TRUNC(transaction_date, 'MM')
+),
+Ranked_Months AS (
+    SELECT
+        customer_id,
+        month_date,
+        transaction_count,
+        RANK() OVER ( PARTITION BY customer_id ORDER BY transaction_count DESC) AS month_rank
+    FROM Monthly_Transactions
+)
+SELECT
+    customer_id,
+    TO_CHAR(month_date, 'YYYY-MM') AS active_month,
+    transaction_count
+FROM Ranked_Months
+WHERE month_rank <= 3
+ORDER BY customer_id, month_rank;
+
+
+
+
+6."İlk Əməliyyat" Kohortu:
+
+
+WITH  all_transaction AS (
+    SELECT 
+        a.customer_id,
+        t.transaction_date,
+        t.channel,
+        t.amount,
+        t.transaction_type,
+        RANK() OVER (PARTITION BY a.customer_id ORDER BY t.transaction_date) AS rn
+    FROM transaction t LEFT JOIN bank_account a 
+        ON t.account_id = a.account_id
+)
+    SELECT 
+        customer_id,
+        channel AS first_channel,
+        transaction_date AS first_transaction_date,
+        rn,
+        amount
+    FROM all_transaction
+    WHERE rn = 1
+
+/*7.  Sessiya Analizi: Bir müştərinin 30 dəqiqə içində etdiyi əməliyyatları bir "sessiya" olaraq qəbul edin. 
+Hər müştəri üçün ümumi sessiya sayını və hər sessiyadakı orta əməliyyat sayını hesablayın.*/  
+
+WITH table2 AS (
+    SELECT 
+        a.customer_id,
+        t.transaction_date,
+        CASE
+            WHEN t.transaction_date- LAG(t.transaction_date) OVER (PARTITION BY a.customer_id ORDER BY t.transaction_date)> INTERVAL '30' MINUTE THEN 1 ELSE 0
+        END AS new_session
+    FROM transaction t
+    JOIN bank_account a ON t.account_id = a.account_id
+),
+sessions AS (
+    SELECT
+        customer_id,
+        transaction_date,
+        SUM(new_session) OVER (PARTITION BY customer_id ORDER BY transaction_date) AS session_id
+    FROM table2
+),
+session_stats AS (
+    SELECT
+        customer_id,
+        session_id,
+        COUNT(session_id) AS transactions_in_session
+    FROM sessions
+    GROUP BY customer_id, session_id
+)
+    SELECT 
+        customer_id,
+        COUNT(*) AS total_sessions,
+       round( AVG(transactions_in_session),2) AS avg_transactions_per_session
+    FROM session_stats
+    GROUP BY customer_id	
+
+/*8 Hər Müştərinin Ən Uzun Fasiləsiz Aktivlik Dövrü: Hər bir müştərinin, ən azı ayda bir dəfə əməliyyat etdiyi ardıcıl ayların sayını tapın
+(ən uzun fasiləsiz aktivlik zənciri)*/
+
+izaha ehtiyac var
+
+
+/*9. "Qızıl Üçbucaq": Müştəri-Kredit-Kart Əlaqəsi: Həm aktiv krediti, həm də kredit kartı olan, 
+amma son 3 ayda kredit kartı ilə heç bir əməliyyat etməyən müştəriləri tapın.*/
+
+WITH Merge_Table AS (
+    SELECT 
+        c.customer_id,
+        c.card_id_number,
+        c.card_type,
+        l.loan_id,
+        l.status AS loan_status,
+        t.transaction_id,
+        t.transaction_date
+    FROM loans l
+    JOIN bank_cards c
+      ON c.customer_id = l.customer_id
+      AND lower(c.card_type) = 'credit'
+      AND lower(l.status) = 'aktiv'
+    LEFT JOIN transaction t
+      ON c.account_id = t.account_id
+),
+Last3Months AS (
+    SELECT  
+        customer_id,
+        MAX(CASE  
+                WHEN transaction_date >= ADD_MONTHS(TRUNC(SYSDATE,'MM'), -3) THEN 1 
+                ELSE 0 
+            END) AS active_3_months
+    FROM Merge_Table
+    GROUP BY customer_id
+)
+SELECT customer_id
+FROM Last3Months
+WHERE active_3_months = 0
+ORDER BY customer_id;
+
+
+
+
+
+
+
+/*10. Heç Vaxt Gecikməyən "VIP" Borcalanlar: "VIP" statusunda olan, ən azı 2 fərqli aktiv krediti olan 
+və bu kreditlərin heç bir ödənişini bir gün belə gecikdirməyən müştəriləri müəyyən edin.*/
+
+
+select * from loans
+
+WITH Customer_Summary AS (
+    SELECT c.customer_id,
+           lower(c.customer_category) AS customer_category,
+           COUNT(l.loan_id) AS total_loans,
+           MAX(COALESCE(p.penalty_number,0)) AS max_penalty
+    FROM bank_customers c
+    JOIN loans l 
+      ON c.customer_id = l.customer_id
+    LEFT JOIN loan_payments p
+      ON l.loan_id = p.loan_id
+    GROUP BY c.customer_id, c.customer_category
+)
+SELECT customer_id AS VIP_customer
+FROM Customer_Summary
+WHERE customer_category LIKE '%vip%'
+  AND total_loans >= 2
+  AND max_penalty = 0
+ORDER BY customer_id;
+
+/*11"Tək Valyutalı" Müştərilər: Yalnız "AZN" valyutasında hesabı olan, amma EMELIYYATLAR cədvəlində xarici
+valyutada (USD və ya EUR) əməliyyatı görünən (məsələn, konvertasiya səbəbilə) müştəriləri tapın.*/
+select * from bank_account
+select * from transaction
+
+select distinct  a.customer_id
+from bank_account a left join transaction t
+on a.account_id=t.account_id
+where lower(a.currency)='azn'
+
+burda trabsaction cedvelinde emeliyyatin valyutasini hardan biliri ?????
+
+/*12."Yetim" Qeydlərin Tapılması: 
+HESABLAR cədvəlində qeyd olunan,
+lakin MUSTERILER cədvəlində müvafiq musteri_id-si olmayan (məlumat bütövlüyü pozulmuş) bütün hesabları tapın (LEFT JOIN və ya NOT EXISTS ilə)*/
+
+select * from bank_account
+select * from bank_customers
+
+desc bank_account
+SELECT * FROM bank_account WHERE customer_id IS NULL;
+
+select a.*,
+       to_number(c.customer_id)
+from bank_account a left join bank_customers c
+on a.customer_id=c.customer_id
+where to_number(c.customer_id)is  null
+
+netice vermir demek ele bir musteri yoxdur
+
+
+
+/*13.Müştərinin Əsas Bankı Olmaq:
+Müştərinin son 6 aydakı "Maaş" mədaxillərinin cəminin, 
+eyni dövrdəki ümumi mədaxillərinin 80%-dən çoxunu təşkil edən müştəriləri "əsas bankı bizik" olaraq işarələyin.*/
+s
+select * from transaction 
+
+WITH Merge_Table AS (
+    SELECT 
+        a.customer_id,
+        t.transaction_date,
+        t.amount,
+        lower(t.category) AS category
+    FROM transaction t
+    JOIN bank_account a
+      ON t.account_id = a.account_id
+    WHERE lower(t.transaction_type) = 'mədaxil'
+      AND t.transaction_date >= ADD_MONTHS(TRUNC(SYSDATE,'MM'), -6)
+),
+Total_Table AS (
+    SELECT
+        customer_id,
+        SUM(CASE WHEN category = 'maaş' THEN amount ELSE 0 END) AS total_6_month_salary,
+        SUM(amount) AS total_6_month_income
+    FROM Merge_Table
+    GROUP BY customer_id
+)
+SELECT
+    customer_id,
+    CASE
+        WHEN total_6_month_salary > 0.8 * total_6_month_income THEN 'əsas bankı bizik'
+        ELSE 'diger'
+    END AS bank_category
+FROM Total_Table
+ORDER BY customer_id;
+
+       
+/*14.Hesablararası Balans Köçürməsi: Eyni müştəriyə aid iki fərqli hesab arasında eyni gün 
+və eyni məbləğdə (biri mədaxil, digəri məxaric) baş verən əməliyyatları tapın (potensial daxili köçürmələr).   */
+
+WITH merge_Table AS (
+    SELECT 
+        t.transaction_id,
+        t.account_id,
+        a.customer_id,
+        TRUNC(t.transaction_date) AS txn_day,
+        t.amount,
+        LOWER(t.transaction_type) AS txn_type
+    FROM transaction t left JOIN bank_account a
+         ON t.account_id = a.account_id
+)
+SELECT 
+    t1.customer_id,
+    t1.account_id AS source_account,
+    t2.account_id AS target_account,
+    t1.txn_day AS transaction_day,
+    t1.amount,
+    t1.txn_type AS source_type,
+    t2.txn_type AS target_type
+FROM merge_table t1 inner JOIN merge_table t2
+      ON t1.customer_id = t2.customer_id          
+     AND t1.account_id <> t2.account_id 
+     AND t1.txn_type <> t2.txn_type
+     AND t1.txn_day = t2.txn_day
+     AND round(t1.amount,0) = round(t2.amount,0)
+
+
+/*15.Kredit Ödənişinin Mənşəyi: Hər bir kredit ödənişinin (KREDIT_ODENISLERI cədvəlindən), ödənişdən əvvəlki 24 saat ərzində müştərinin hansı hesabından (HESABLAR) 
+və hansı növ mədaxildən (EMELIYYATLAR) sonra baş verdiyini təxmin edən bir sorğu yazın.*/
+       
+WITH Merge_table AS (
+    SELECT
+        p.payment_id,
+        p.loan_id,
+        p.payment_date,
+        l.customer_id AS loan_customer_id,
+        t.transaction_id,
+        t.account_id,
+        t.transaction_date,
+        t.category AS transaction_category,
+        LOWER(t.transaction_type) AS transaction_type
+    FROM loan_payments p JOIN loans l 
+    ON p.loan_id = l.loan_id
+    JOIN bank_account a 
+    ON l.customer_id = a.customer_id 
+    LEFT JOIN  transaction t 
+    ON a.account_id = t.account_id 
+)
+SELECT
+    loan_customer_id,
+    account_id,
+    transaction_category,
+    transaction_date 
+FROM Merge_table 
+WHERE
+    lower(transaction_type) = 'mədaxil' 
+    AND transaction_date >= payment_date - 1
+    AND transaction_date <= payment_date 
+ORDER BY
+    payment_date, transaction_date DESC;
+
+
+
+/*16.Müştəri Xərclərinin Pivot Cədvəli: 
+Elə bir sorğu yazın ki, nəticədə sətirlərdə müştəri ID-ləri, sütunlarda isə əməliyyat 
+kateqoriyaları (Market, Nəqliyyat...) olsun. Hər kəsişmədə isə müştərinin həmin kateqoriyada xərclədiyi ümumi məbləğ göstərilsin (PIVOT və ya CASE WHEN ilə).*/
+select * from bank_account
+select * from transaction
+
+select distinct category from transaction
+
+SELECT
+    a.customer_id,
+    SUM(CASE WHEN t.category = 'Market' THEN t.amount ELSE 0 END) AS Market,
+    SUM(CASE WHEN t.category = 'Nəqliyyat' THEN t.amount ELSE 0 END) AS Neqliyyat,
+    SUM(CASE WHEN t.category = 'Əyləncə' THEN t.amount ELSE 0 END) AS Eylence,
+    SUM(CASE WHEN t.category = 'Kommunal' THEN t.amount ELSE 0 END) AS Kommunal,
+    SUM(CASE WHEN t.category = 'Səhiyyə' THEN t.amount ELSE 0 END) AS Səhiyyə,
+    SUM(CASE WHEN t.category = 'Elektronika' THEN t.amount ELSE 0 END) as Elektronika,
+    SUM(CASE WHEN t.category = 'Maaş' THEN t.amount ELSE 0 END) as Maaş,
+    SUM(CASE WHEN t.category = 'Transfer' THEN t.amount ELSE 0 END) as Transfer,
+    SUM(CASE WHEN t.category = 'Geyim' THEN t.amount ELSE 0 END) as Geyim,
+    SUM(CASE WHEN t.category = 'Restoran' THEN t.amount ELSE 0 END) as Restoran
+FROM transaction t
+JOIN bank_account a 
+    ON t.account_id = a.account_id
+WHERE LOWER(t.transaction_type) = 'məxaric'
+GROUP BY a.customer_id
+ORDER BY a.customer_id;
+
+
+/*17.İllik Kəsimdə Müştəri Kateqoriyalarının Dəyişimi:
+Müştərilərin musteri_kateqoriyasi-nin ("Standard", "Gold", "VIP") ildən-ilə necə dəyişdiyini göstərən bir axın (flow) cədvəli yaradın.
+Məsələn, 2022-ci ildə "Gold" olub 2023-də "VIP"-ə keçən neçə müştəri var? */
+ select * from bank_customers
+
+
+
+WITH cte AS (
+    SELECT 
+        customer_id,
+        customer_category,
+        EXTRACT(YEAR FROM registration_date) AS year
+    FROM bank_customers
+),
+ordered AS (
+    SELECT 
+        customer_id,
+        customer_category AS category_this_year,
+        year,
+        LEAD(customer_category) OVER(
+            PARTITION BY customer_id ORDER BY year
+        ) AS category_next_year,
+        LEAD(year) OVER(
+            PARTITION BY customer_id ORDER BY year
+        ) AS next_year
+    FROM cte
+)
+SELECT 
+    category_this_year AS from_category,
+    category_next_year AS to_category,
+    year AS from_year,
+    next_year,
+    COUNT(*) AS transition_count
+FROM ordered
+WHERE category_next_year IS NOT NULL
+GROUP BY 
+    category_this_year,
+    category_next_year,
+    year,
+    next_year
+ORDER BY from_year, from_category;
+
+
+
+
+
+
+
+/*18."İkinci Ən Böyük" Əməliyyat: 
+Hər bir müştərinin ikinci ən böyük məxaric əməliyyatının məbləğini və tarixini tapın (ROW_NUMBER() və ya DENSE_RANK() istifadə edərək)*/
+
+with merge_table as(
+select a.customer_id,
+       t.amount,
+       t.transaction_date,
+       row_number() over (partition by a.customer_id order by t.amount desc) as rn
+from transaction t left join bank_account a
+on t.account_id=a.account_id
+where lower(t.transaction_type)='məxaric' 
+
+)
+ select customer_id,
+        transaction_date,
+        amount
+from merge_table
+where rn=2
+
+/*19. Median Ödəniş Gecikməsi: 
+Hər bir kredit növü (kredit_tipi) üçün ödənişlərdəki ortalama deyil, 
+median gecikmə gününü hesablayın (PERCENTILE_CONT və ya PERCENTILE_DISC funksiyaları ilə).*/
+
+select * from loans
+select * from loan_payments
+
+SELECT distinct l.loan_type,
+       PERCENTILE_CONT(0.5)  WITHIN GROUP (ORDER BY (p.payment_date - p.scheduled_payment_date)) OVER (PARTITION BY l.loan_type) AS median_delay_days
+FROM loans l JOIN loan_payments p 
+ON l.loan_id = p.loan_id
+WHERE p.payment_date > p.scheduled_payment_date
+
+/*20.Ən Populyar Əməliyyat "Cütlükləri": 
+Hər bir müştəri üçün, ən çox ardıcıl olaraq baş verən iki əməliyyat kateqoriyası cütlüyünü tapın 
+(məsələn, "Nəqliyyat" əməliyyatından sonra ən çox "Restoran" əməliyyatı gəlir)*/
+
+select * from transaction
+order by 3
+
+WITH ordered_tx AS (
+    SELECT 
+        a.customer_id,
+        t.transaction_date,
+        t.category AS current_category,
+        LEAD(t.category) OVER (PARTITION BY a.customer_id ORDER BY t.transaction_date) AS next_category
+    FROM transaction t
+    JOIN bank_account a
+        ON t.account_id = a.account_id
+),
+pair_counts AS (
+
+    SELECT
+        customer_id,
+        current_category,
+        next_category,
+        COUNT(*) AS pair_count
+    FROM ordered_tx
+    WHERE next_category IS NOT NULL
+    GROUP BY customer_id, current_category, next_category
+)
+
+SELECT customer_id, current_category, next_category, pair_count
+FROM (
+    SELECT *,
+           ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY pair_count DESC) AS rn
+    FROM pair_counts
+)
+WHERE rn = 1
+ORDER BY customer_id;
+
+
+
+/*21.Qruplaşdırma Setləri (Grouping Sets): 
+
+Tək bir sorğu ilə eyni anda həm şəhərlər üzrə, həm müştəri kateqoriyaları üzrə, 
+həm də hər ikisinin kombinasiyası üzrə ümumi kredit məbləğini hesablayın (GROUP BY GROUPING SETS).*/
+
+select * from  bank_customers
+select * from  loans
+
+select c.customer_category,
+       c.city,
+       sum(l.loan_amount) as total_loan_amount
+from bank_customers c left join loans l
+on c.customer_id = l.customer_id
+group by grouping sets (
+(c.city,c.customer_category),
+(c.city),
+(c.customer_category),
+()
+)
+
+
+
+
+
+
+
+
+
+
+
+
+
